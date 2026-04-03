@@ -1,9 +1,16 @@
 """
 motion_tracker.py
 
-Detects moving objects from the computer's webcam, draws coloured bounding
-boxes around each detected object, and renders fading trajectory lines that
-persist for approximately 3 seconds.
+Detects a moving ping-pong ball from the computer's webcam, draws a coloured
+bounding box around it, and renders fading trajectory lines that persist for
+approximately 3 seconds.
+
+The detector applies three filters to reduce false positives:
+  • Size  – contour area must fall within the range expected for a ping-pong
+             ball at typical playing distances (MIN_CONTOUR_AREA..MAX_CONTOUR_AREA).
+  • Shape – bounding-box aspect ratio must be roughly square (0.5 – 2.0).
+  • Color – at least WHITE_PIXEL_RATIO of the bounding-box pixels must be
+             near-white (low HSV saturation, high HSV brightness).
 
 Requirements:
     pip install opencv-python
@@ -26,13 +33,23 @@ import numpy as np
 # Configuration
 # ---------------------------------------------------------------------------
 TRAJECTORY_DURATION = 3.0          # seconds a trail point stays visible
-MIN_CONTOUR_AREA = 500             # px²  – ignore tiny noise blobs
+
+# ---- Size filter (ping-pong ball occupies roughly 150–2500 px² on screen) ----
+MIN_CONTOUR_AREA = 150             # px² – ignore specks smaller than the ball
+MAX_CONTOUR_AREA = 2500            # px² – ignore objects much larger than the ball
+
 BOX_COLOR = (0, 255, 0)            # BGR green for bounding boxes
 BOX_THICKNESS = 2
 TRAIL_MAX_WIDTH = 4                # maximum line width for the freshest trail
 CAMERA_INDEX = 0                   # change to 1, 2 … for other cameras
-BLUR_KERNEL = (21, 21)             # Gaussian blur kernel for background sub
+BLUR_KERNEL = (11, 11)             # Gaussian blur kernel for background sub
 MATCH_DISTANCE = 80                # px – max centroid shift to consider same object
+
+# ---- White-color filter (ping-pong balls are white) --------------------------
+# HSV thresholds: low saturation + high brightness = white / near-white
+WHITE_MIN_VALUE = 180              # HSV V channel minimum (0–255)
+WHITE_MAX_SATURATION = 60          # HSV S channel maximum (0–255)
+WHITE_PIXEL_RATIO = 0.35           # fraction of bounding-box pixels that must be white
 
 
 # ---------------------------------------------------------------------------
@@ -128,9 +145,30 @@ def main() -> None:
         # Collect centroids from significant contours
         detections: list[tuple[int, int, int, int, int, int]] = []  # x,y,w,h,cx,cy
         for cnt in contours:
-            if cv2.contourArea(cnt) < MIN_CONTOUR_AREA:
+            area = cv2.contourArea(cnt)
+            # Size filter: must be within the expected area range for a ping-pong ball
+            if not (MIN_CONTOUR_AREA <= area <= MAX_CONTOUR_AREA):
                 continue
+
             x, y, w, h = cv2.boundingRect(cnt)
+
+            # Shape filter: bounding box should be roughly square (ball is circular)
+            aspect = w / h
+            if not (0.5 <= aspect <= 2.0):
+                continue
+
+            # Color filter: most pixels in the region must be near-white
+            roi = frame[y:y + h, x:x + w]
+            hsv_roi = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+            white_mask = cv2.inRange(
+                hsv_roi,
+                (0, 0, WHITE_MIN_VALUE),
+                (180, WHITE_MAX_SATURATION, 255),
+            )
+            white_ratio = np.count_nonzero(white_mask) / (w * h)
+            if white_ratio < WHITE_PIXEL_RATIO:
+                continue
+
             cx, cy = x + w // 2, y + h // 2
             detections.append((x, y, w, h, cx, cy))
 
